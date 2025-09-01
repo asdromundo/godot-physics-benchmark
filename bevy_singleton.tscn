@@ -1,0 +1,3 @@
+[gd_scene format=3 uid="uid://to888bl6e0ej"]
+
+[node name="BevySingleton" type="BevySingleton"]
