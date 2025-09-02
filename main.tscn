@@ -1,6 +1,5 @@
-[gd_scene load_steps=9 format=3 uid="uid://bxae8kapi462v"]
+[gd_scene load_steps=8 format=3 uid="uid://bxae8kapi462v"]
 
-[ext_resource type="Script" uid="uid://cju532ikrjuxk" path="res://spawner.gd" id="2_0xm2m"]
 [ext_resource type="Script" uid="uid://33a6xxd5l43v" path="res://label.gd" id="2_h2yge"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_7dm0k"]
@@ -75,5 +74,4 @@ offset_bottom = 23.0
 grow_horizontal = 0
 script = ExtResource("2_h2yge")
 
-[node name="EcsSpawner" type="Node3D" parent="."]
-script = ExtResource("2_0xm2m")
+[node name="EcsSpawner" type="EcsSpawner" parent="."]
