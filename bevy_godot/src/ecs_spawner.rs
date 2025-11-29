@@ -1,14 +1,17 @@
 use bevy_ecs::prelude::*;
+use bevy_ecs::system::RunSystemOnce;
 use godot::classes::multi_mesh::TransformFormat;
-use godot::classes::physics_server_3d::BodyState;
+use godot::classes::physics_server_3d::{BodyParameter, BodyState};
 use godot::classes::{
-    Engine, Mesh, MultiMesh, MultiMeshInstance3D, Node3D, PhysicsServer3D, RenderingServer,
+    Mesh, MultiMesh, MultiMeshInstance3D, Node3D, PhysicsServer3D, RenderingServer,
 };
 use godot::global::randf_range;
 use godot::prelude::*;
 
 use crate::bevy_singleton;
 use crate::iscene_singleton::ISceneSingleton;
+
+const RS_RENDERING: bool = true;
 
 #[derive(GodotClass)]
 #[class(base=Node3D)]
@@ -36,52 +39,70 @@ impl INode3D for EcsSpawner {
 
     fn enter_tree(&mut self) {
         let mut bp = bevy_singleton::BevySingleton::singleton();
-        let scenario = self.base().get_world_3d().unwrap().get_scenario();
-        let space = self.base().get_world_3d().unwrap().get_space();
+        // PhysicsServer
         let mut ps = PhysicsServer3D::singleton();
         let shape = ps.sphere_shape_create();
         ps.shape_set_data(shape, &Variant::from(0.1f32));
-        let mut rs = RenderingServer::singleton();
-        let mm_id = rs.multimesh_create();
-        let mut mm3d = MultiMeshInstance3D::new_alloc();
-        let mut mm = MultiMesh::new_gd();
-        mm.set_mesh(&self.mesh);
-        mm.set_transform_format(TransformFormat::TRANSFORM_3D);
-        mm.set_instance_count(10000i32);
-        mm.set_visible_instance_count(0i32);
-        mm3d.set_multimesh(&mm);
-        let instance_id = mm3d.instance_id();
-        let _ = &self.base_mut().add_child(&mm3d.upcast::<Node>());
+        let space = self.base().get_world_3d().unwrap().get_space();
         // Add resources
-        bp.bind_mut().world.insert_resource(BevyResources {
-            scenario,
-            base: self.mesh.get_rid(),
-            shape,
-            space,
-            multimesh_3d: instance_id,
-            a: [0.0; 120000],
-        });
-        // bp.bind_mut().world.insert_resource(MM3D {
-        //     multimesh_3d: mm3d.upcast_mut(),
-        // });
+        bp.bind_mut().world.insert_resource(PSData { shape, space });
+
+        // RS_RENDERING
+        if RS_RENDERING {
+            let scenario = self.base().get_world_3d().unwrap().get_scenario();
+            bp.bind_mut().world.insert_resource(RSData {
+                base: self.mesh.get_rid(),
+                scenario,
+            });
+        } else {
+            // Multimesh
+            let mut mm3d = MultiMeshInstance3D::new_alloc();
+            let mut mm = MultiMesh::new_gd();
+            mm.set_mesh(&self.mesh);
+            mm.set_transform_format(TransformFormat::TRANSFORM_3D);
+            mm.set_instance_count(10000i32);
+            mm.set_visible_instance_count(0i32);
+            mm3d.set_multimesh(&mm);
+            let instance_id = mm3d.instance_id();
+            let _ = &self.base_mut().add_child(&mm3d.upcast::<Node>());
+
+            bp.bind_mut()
+                .world
+                .insert_resource(MultiMeshData { instance_id });
+        }
 
         // Add systems
-        // let _ = bp.bind_mut().world.run_system_once(start_up_bevy);
-        // let _ = bp.bind_mut().world.run_system_once(list_entities);
-        // let _ = bp.bind_mut().schedule.add_systems(render_ball);
-        let _ = bp.bind_mut().schedule.add_systems(update_multimesh);
         bp.bind_mut()
             .physics_schedule
-            .add_systems((set_ball_transform, add_ball));
+            .add_systems(set_ball_transform);
+        if RS_RENDERING {
+            bp.bind_mut()
+                .schedule
+                .add_systems(update_render_ball_transform);
+            bp.bind_mut().physics_schedule.add_systems(add_ball_rs);
+        } else {
+            bp.bind_mut()
+                .schedule
+                .add_systems(update_multimesh_ball_transform);
+            bp.bind_mut().physics_schedule.add_systems(add_ball_mm);
+        }
     }
 
-    fn process(&mut self, _delta: f64) {
+    fn exit_tree(&mut self) {
+        let mut bp = bevy_singleton::BevySingleton::singleton();
+        let _ = bp.bind_mut().world.run_system_once(unload);
+        let _ = bp.bind_mut().world.remove_resource::<PSData>();
+        let _ = bp.bind_mut().world.remove_resource::<MultiMeshData>();
+        let _ = bp.bind_mut().world.remove_resource::<RSData>();
+    }
+
+    fn physics_process(&mut self, _delta: f64) {
         self.ball_count += 1;
-        godot_print!(
-            "Fps: {}, Ball count: {}",
-            Engine::singleton().get_frames_per_second(),
-            self.ball_count
-        );
+        // godot_print!(
+        //     "Fps: {}, Ball count: {}",
+        //     Engine::singleton().get_frames_per_second(),
+        //     self.ball_count
+        // );
         // self.elapsed_time += delta;
         // if self.elapsed_time >= 0.025 {
         //     self.spawn_entity();
@@ -114,13 +135,20 @@ struct MMIdx {
 // Resources
 
 #[derive(Resource)]
-struct BevyResources {
-    scenario: Rid,
-    base: Rid,
-    shape: Rid,
+struct PSData {
     space: Rid,
-    multimesh_3d: InstanceId,
-    a: [f32; 120000],
+    shape: Rid,
+}
+
+#[derive(Resource)]
+struct MultiMeshData {
+    instance_id: InstanceId,
+}
+
+#[derive(Resource)]
+struct RSData {
+    base: Rid,
+    scenario: Rid,
 }
 
 // Tags
@@ -134,64 +162,9 @@ struct Ball;
 struct BallBundle {
     ball: Ball,
     transform: T3D,
-    render_rid: RenderRID,
     physics_rid: PhysicsRID,
-    multimesh_idx: MMIdx,
-}
-
-fn _start_up_bevy(mut commands: Commands, bevy_res: Res<BevyResources>) {
-    let mut rs = RenderingServer::singleton();
-    let mut b = Vec::<BallBundle>::new();
-    let mut ps = PhysicsServer3D::singleton();
-    for idx in 0..10 {
-        let body = ps.body_create();
-        let instance = rs.instance_create();
-
-        let quaternion = Quaternion::new(
-            randf_range(-1.0, 1.0) as f32,
-            randf_range(-1.0, 1.0) as f32,
-            randf_range(-1.0, 1.0) as f32,
-            randf_range(-1.0, 1.0) as f32,
-        )
-        .normalized();
-        // Generar una posición aleatoria
-        let position = Vector3::new(
-            randf_range(-1.0, 1.0) as f32,
-            randf_range(1.0, 2.0) as f32,
-            randf_range(-1.0, 1.0) as f32,
-        );
-        let t = Transform3D::new(Basis::from_quaternion(quaternion), position);
-        // RenderServer
-        rs.instance_set_scenario(instance, bevy_res.scenario);
-        rs.instance_set_base(instance, bevy_res.base);
-        rs.instance_set_transform(instance, t);
-        // rs.instance_set_visible(instance, true);
-        // PhysicsServer
-        ps.body_set_space(body, bevy_res.space);
-        // ps.body_set_mode(body, BodyMode::RIGID);
-        ps.body_add_shape(body, bevy_res.shape);
-        ps.body_set_shape_transform(
-            body,
-            0,
-            Transform3D {
-                basis: Basis::IDENTITY,
-                origin: Vector3::ZERO,
-            },
-        );
-        ps.body_set_state(body, BodyState::TRANSFORM, &Variant::from(t));
-        b.push(BallBundle {
-            ball: Ball,
-            transform: T3D { transform: t },
-            render_rid: RenderRID { id: instance },
-            physics_rid: PhysicsRID { id: body },
-            multimesh_idx: MMIdx { multimesh_idx: idx },
-        });
-        // ps.body_set_force_integration_callback(
-        //     body,
-        //     &Callable::from_local_fn("PSCallback", |_| Ok(Variant::nil())),
-        // );
-    }
-    commands.spawn_batch(b);
+    // render_rid: RenderRID,
+    // multimesh_idx: MMIdx,
 }
 
 fn _list_entities(query: Query<(&Ball, &RenderRID)>) {
@@ -219,53 +192,27 @@ fn set_ball_transform(mut query: Query<(&Ball, &PhysicsRID, &mut T3D)>) {
         })
 }
 
-fn _update_render_ball_transform(query: Query<(&Ball, &T3D, &RenderRID)>) {
-    // godot_print!("Rendering Balls: {}", query.iter().count());
-    let mut rs = RenderingServer::singleton();
-    for (_ball, t, render_rid) in query.iter() {
-        // godot_print!("Rendering Ball at: {:?}", t.transform);
-        rs.instance_set_transform(render_rid.id, t.transform);
-    }
-}
-
-fn add_ball(mut commands: Commands, bevy_res: Res<BevyResources>) {
-    // let mut rs = RenderingServer::singleton();
-    let mut b = Vec::<BallBundle>::new();
+fn add_ball_rs(mut commands: Commands, ps_data: Res<PSData>, rs_data: Res<RSData>) {
+    let mut b = Vec::new();
+    let mut rs: Gd<RenderingServer> = RenderingServer::singleton();
     let mut ps = PhysicsServer3D::singleton();
+
     for _ in 0..1 {
         let body = ps.body_create();
-        // let instance = rs.instance_create();
+        let _ = ps.body_set_param(body, BodyParameter::BOUNCE, &Variant::from(0.9));
+        let _ = ps.body_set_param(body, BodyParameter::FRICTION, &Variant::from(0.1));
 
-        let quaternion = Quaternion::new(
-            randf_range(-1.0, 1.0) as f32,
-            randf_range(-1.0, 1.0) as f32,
-            randf_range(-1.0, 1.0) as f32,
-            randf_range(-1.0, 1.0) as f32,
-        )
-        .normalized();
-        // Generar una posición aleatoria
-        let position = Vector3::new(
-            randf_range(-1.0, 1.0) as f32,
-            randf_range(1.0, 2.0) as f32,
-            randf_range(-1.0, 1.0) as f32,
-        );
-        let t = Transform3D::new(Basis::from_quaternion(quaternion), position);
+        let t = get_random_transform();
         // RenderServer
-        // rs.instance_set_scenario(instance, bevy_res.scenario);
-        // rs.instance_set_base(instance, bevy_res.base);
-        // rs.instance_set_transform(instance, t);
-        // rs.instance_set_visible(instance, true);
-        // Multimesh
-        let mm3d: Gd<MultiMeshInstance3D> = Gd::from_instance_id(bevy_res.multimesh_3d);
-        let mut mm = mm3d.get_multimesh().unwrap();
-        // let visible_count = 0;
-        let visible_count = mm.get_visible_instance_count();
-        mm.set_visible_instance_count(visible_count + 1);
-        mm.set_instance_transform(visible_count, t);
+        let instance = rs.instance_create();
+        rs.instance_set_scenario(instance, rs_data.scenario);
+        rs.instance_set_base(instance, rs_data.base);
+        rs.instance_set_transform(instance, t);
+        rs.instance_set_visible(instance, true);
+
         // PhysicsServer
-        ps.body_set_space(body, bevy_res.space);
-        // ps.body_set_mode(body, BodyMode::RIGID);
-        ps.body_add_shape(body, bevy_res.shape);
+        ps.body_set_space(body, ps_data.space);
+        ps.body_add_shape(body, ps_data.shape);
         ps.body_set_shape_transform(
             body,
             0,
@@ -275,32 +222,78 @@ fn add_ball(mut commands: Commands, bevy_res: Res<BevyResources>) {
             },
         );
         ps.body_set_state(body, BodyState::TRANSFORM, &Variant::from(t));
-        b.push(BallBundle {
-            ball: Ball,
-            transform: T3D { transform: t },
-            render_rid: RenderRID { id: body },
-            physics_rid: PhysicsRID { id: body },
-            multimesh_idx: MMIdx {
-                multimesh_idx: visible_count,
+        b.push((
+            BallBundle {
+                ball: Ball,
+                transform: T3D { transform: t },
+                physics_rid: PhysicsRID { id: body },
             },
-        });
-        // ps.body_set_force_integration_callback(
-        //     body,
-        //     &Callable::from_local_fn("PSCallback", |_| Ok(Variant::nil())),
-        // );
+            RenderRID { id: instance },
+        ));
     }
     commands.spawn_batch(b);
 }
 
-fn update_multimesh(mut bevy_res: ResMut<BevyResources>, query: Query<(&Ball, &MMIdx, &T3D)>) {
-    // for (_ball, multimesh_idx, transform) in query.iter() {
-    let mm3d: Gd<MultiMeshInstance3D> = Gd::from_instance_id(bevy_res.multimesh_3d);
-    let mut mm = mm3d.get_multimesh().unwrap();
-    let a = &mut bevy_res.a;
+fn add_ball_mm(mut commands: Commands, ps_data: Res<PSData>, mm_data: Res<MultiMeshData>) {
+    let mut b: Vec<(BallBundle, MMIdx)> = Vec::new();
+    let mut ps = PhysicsServer3D::singleton();
+    for _ in 0..1 {
+        let body = ps.body_create();
+        let _ = ps.body_set_param(body, BodyParameter::BOUNCE, &Variant::from(0.9));
+        let _ = ps.body_set_param(body, BodyParameter::FRICTION, &Variant::from(0.1));
 
-    // let mut a = RenderingServer::singleton().multimesh_get_buffer(mm.get_rid());
-    // let mut a: [f32; 120000] = [0.0; 120000];
-    for (_ball, multimesh_idx, transform) in query.iter() {
+        let t = get_random_transform();
+        // Multimesh
+        let mm3d: Gd<MultiMeshInstance3D> = Gd::from_instance_id(mm_data.instance_id);
+        let mut mm = mm3d.get_multimesh().unwrap();
+        let visible_count = mm.get_visible_instance_count();
+        mm.set_visible_instance_count(visible_count + 1);
+        mm.set_instance_transform(visible_count, t);
+        // PhysicsServer
+        ps.body_set_space(body, ps_data.space);
+        ps.body_add_shape(body, ps_data.shape);
+        ps.body_set_shape_transform(
+            body,
+            0,
+            Transform3D {
+                basis: Basis::IDENTITY,
+                origin: Vector3::ZERO,
+            },
+        );
+        ps.body_set_state(body, BodyState::TRANSFORM, &Variant::from(t));
+        b.push((
+            BallBundle {
+                ball: Ball,
+                transform: T3D { transform: t },
+                physics_rid: PhysicsRID { id: body },
+            },
+            MMIdx {
+                multimesh_idx: visible_count,
+            },
+        ));
+    }
+    commands.spawn_batch(b);
+}
+
+fn update_render_ball_transform(query: Query<(&RenderRID, &T3D), With<Ball>>) {
+    // godot_print!("Rendering Balls: {}", query.iter().count());
+    let mut rs = RenderingServer::singleton();
+    for (render_rid, t) in query.iter() {
+        // godot_print!("Rendering Ball at: {:?}", t.transform);
+        rs.instance_set_transform(render_rid.id, t.transform);
+    }
+}
+
+fn update_multimesh_ball_transform(
+    mm_data: Res<MultiMeshData>,
+    query: Query<(&MMIdx, &T3D), With<Ball>>,
+) {
+    let mm3d: Gd<MultiMeshInstance3D> = Gd::from_instance_id(mm_data.instance_id);
+    let mut mm = mm3d.get_multimesh().unwrap();
+
+    for (multimesh_idx, transform) in query.iter() {
+        mm.set_instance_transform(multimesh_idx.multimesh_idx, transform.transform);
+
         // query
         //     .par_iter()
         //     .for_each(|(_ball, multimesh_idx, transform)| {
@@ -312,28 +305,61 @@ fn update_multimesh(mut bevy_res: ResMut<BevyResources>, query: Query<(&Ball, &M
         //         a[multimesh_idx.multimesh_idx as usize * 12 + i]
         //     );
         // }
-        // mm.set_instance_transform(multimesh_idx.multimesh_idx, transform.transform);
-        let basis: [Vector3; 3] = transform.transform.basis.to_cols();
-        let origin: [f32; 3] = transform.transform.origin.to_array();
+        // let basis: [Vector3; 3] = transform.transform.basis.to_cols();
+        // let origin: [f32; 3] = transform.transform.origin.to_array();
         // // let basis = Basis::IDENTITY.to_cols();
         // // let origin = Vector3::ZERO.to_array();
-        let mut result = [0.0; 12]; // Preallocate array of size 12
-        // godot_print!("Basis: {:?}, Origin: {:?}", basis, origin);
-        result[..3].copy_from_slice(&basis[0].to_array());
-        result[3] = origin[0];
-        result[4..7].copy_from_slice(&basis[1].to_array());
-        result[7] = origin[1];
-        result[8..11].copy_from_slice(&basis[2].to_array());
-        result[11] = origin[2];
-        // result[9..12].copy_from_slice(&origin);
-        // godot_print!("Result: {:?}", result);
-        let idx = multimesh_idx.multimesh_idx as usize * 12;
-        for i in 0..12 {
-            godot_print!("Original data: {:?}", a[idx + i]);
-            a[idx + i] = result[i];
-        }
+        // let mut result = [0.0; 12]; // Preallocate array of size 12
+        // // godot_print!("Basis: {:?}, Origin: {:?}", basis, origin);
+        // result[..3].copy_from_slice(&basis[0].to_array());
+        // result[3] = origin[0];
+        // result[4..7].copy_from_slice(&basis[1].to_array());
+        // result[7] = origin[1];
+        // result[8..11].copy_from_slice(&basis[2].to_array());
+        // result[11] = origin[2];
+        // // result[9..12].copy_from_slice(&origin);
+        // // godot_print!("Result: {:?}", result);
+        // let idx = multimesh_idx.multimesh_idx as usize * 12;
+        // for i in 0..12 {
+        //     godot_print!("Original data: {:?}", a[idx + i]);
+        //     a[idx + i] = result[i];
+        // }
     }
     // });
-    let pa = PackedFloat32Array::from(&a[..]);
-    let _ = RenderingServer::singleton().multimesh_set_buffer(mm.get_rid(), &pa);
+
+    // let _ = RenderingServer::singleton().multimesh_set_buffer(mm.get_rid(), &a);
+}
+
+fn get_random_transform() -> Transform3D {
+    let quaternion = Quaternion::new(
+        randf_range(-1.0, 1.0) as f32,
+        randf_range(-1.0, 1.0) as f32,
+        randf_range(-1.0, 1.0) as f32,
+        randf_range(-1.0, 1.0) as f32,
+    )
+    .normalized();
+    // Generar una posición aleatoria
+    let position = Vector3::new(
+        randf_range(-1.0, 1.0) as f32,
+        randf_range(1.0, 2.0) as f32,
+        randf_range(-1.0, 1.0) as f32,
+    );
+    Transform3D::new(Basis::from_quaternion(quaternion), position)
+}
+
+fn unload(
+    mut commands: Commands,
+    ps_data: Res<PSData>,
+    query: Query<(Entity, &PhysicsRID, Option<&RenderRID>), With<Ball>>,
+) {
+    let mut rs = RenderingServer::singleton();
+    let mut ps = PhysicsServer3D::singleton();
+    for (entity, physics_rid, render_rid) in query.iter() {
+        if let Some(render_rid) = render_rid {
+            rs.free_rid(render_rid.id);
+        }
+        ps.free_rid(physics_rid.id);
+        commands.entity(entity).despawn();
+    }
+    ps.free_rid(ps_data.shape);
 }

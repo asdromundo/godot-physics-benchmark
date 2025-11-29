@@ -7,16 +7,16 @@ pub(crate) trait ISceneSingleton:
 {
     fn singleton() -> Gd<Self> {
         Engine::singleton()
-            .get_singleton(&Self::class_name().to_string_name())
+            .get_singleton(&Self::class_id().to_string_name())
             .unwrap()
             .cast::<Self>()
     }
 
     fn register(&self) {
-        Engine::singleton().register_singleton(&Self::class_name().to_string_name(), &self.to_gd())
+        Engine::singleton().register_singleton(&Self::class_id().to_string_name(), &self.to_gd())
     }
 
     fn unregister(&self) {
-        Engine::singleton().unregister_singleton(&Self::class_name().to_string_name())
+        Engine::singleton().unregister_singleton(&Self::class_id().to_string_name())
     }
 }

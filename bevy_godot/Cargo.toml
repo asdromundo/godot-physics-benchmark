@@ -7,8 +7,9 @@ edition = "2024"
 crate-type = ["cdylib"]  # Compile this crate to a dynamic C library.
 
 [dependencies]
-bevy_ecs = "0.16.1"
-godot = "0.3.5"
+bevy_ecs = "0.17.3"
+godot = "0.4.2"
+
 
 # Enable max optimizations for dependencies, but not for our code:
 [profile.dev.package."*"]
